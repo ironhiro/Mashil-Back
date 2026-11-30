@@ -415,6 +415,44 @@ namespace Mashil.Infrastructure.Migrations
                     b.ToTable("idp_revocations", (string)null);
                 });
 
+            modelBuilder.Entity("Mashil.Domain.ImportRowChange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ChangesJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<long>("RunId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SourceKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long?>("ToiletId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ToiletId");
+
+                    b.HasIndex("RunId", "Kind");
+
+                    b.ToTable("import_row_changes", (string)null);
+                });
+
             modelBuilder.Entity("Mashil.Domain.ImportRun", b =>
                 {
                     b.Property<long>("Id")
@@ -448,6 +486,9 @@ namespace Mashil.Infrastructure.Migrations
 
                     b.Property<string>("Message")
                         .HasColumnType("text");
+
+                    b.Property<int>("MetadataOnlyRows")
+                        .HasColumnType("integer");
 
                     b.Property<int>("MissingRows")
                         .HasColumnType("integer");
@@ -1301,6 +1342,22 @@ namespace Mashil.Infrastructure.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Mashil.Domain.ImportRowChange", b =>
+                {
+                    b.HasOne("Mashil.Domain.ImportRun", null)
+                        .WithMany()
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Mashil.Domain.Toilet", "Toilet")
+                        .WithMany()
+                        .HasForeignKey("ToiletId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Toilet");
                 });
 
             modelBuilder.Entity("Mashil.Domain.ImportRun", b =>

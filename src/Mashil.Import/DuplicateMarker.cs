@@ -13,10 +13,28 @@ namespace Mashil.Import;
 /// </summary>
 public static class DuplicateMarker
 {
+    /// <summary>
+    /// 전체 화장실을 훑는 쿼리라 기본 명령 제한(30초)을 넘을 수 있다 (2026-11-21·26 운영에서 30.2초로 실패). 이 작업에만 늘린다.
+    /// </summary>
+    public static TimeSpan CommandTimeout { get; set; } = TimeSpan.FromMinutes(5);
+
     public static async Task<int> MarkAsync(MashilDbContext db, CancellationToken ct = default)
     {
+        var previous = db.Database.GetCommandTimeout();
+        db.Database.SetCommandTimeout(CommandTimeout);
+        try { return await MarkCoreAsync(db, ct); }
+        finally { db.Database.SetCommandTimeout(previous); }
+    }
+
+    private static async Task<int> MarkCoreAsync(MashilDbContext db, CancellationToken ct)
+    {
+        // 평점·댓글 수는 행마다 서브쿼리로 세지 않고 한 번에 모아 붙인다
         await db.Database.ExecuteSqlRawAsync("""
-            WITH v AS (
+            WITH engagement AS (
+                SELECT "ToiletId", count(*) AS n
+                FROM (SELECT "ToiletId" FROM ratings UNION ALL SELECT "ToiletId" FROM comments) x
+                GROUP BY "ToiletId"),
+            v AS (
                 SELECT t."Id",
                        first_value(t."Id") OVER (
                            PARTITION BY t."Name", coalesce(t."RoadAddress", t."LotAddress"),
@@ -25,10 +43,10 @@ public static class DuplicateMarker
                                         t."FemaleStallCount", t."FemaleAccessibleStallCount", t."FemaleChildStallCount",
                                         t."OpenHours", round(t."Latitude"::numeric, 4), round(t."Longitude"::numeric, 4)
                            ORDER BY (t."Status" = 'Active') DESC,
-                                    (SELECT count(*) FROM ratings r WHERE r."ToiletId" = t."Id")
-                                      + (SELECT count(*) FROM comments c WHERE c."ToiletId" = t."Id") DESC,
+                                    coalesce(e.n, 0) DESC,
                                     t."Id") AS keeper
                 FROM toilets t
+                LEFT JOIN engagement e ON e."ToiletId" = t."Id"
                 WHERE t."Status" <> 'Removed')
             UPDATE toilets t
             SET "DuplicateOfId" = nullif(v.keeper, t."Id")

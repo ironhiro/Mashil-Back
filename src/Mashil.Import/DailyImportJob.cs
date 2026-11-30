@@ -54,22 +54,22 @@ public sealed class DailyImportJob(
             return null;
         }
 
-        await NotifyResultAsync(result, ct);
+        await NotifyResultAsync(result, sourceCode, ct);
         await CheckStalenessAsync(source.Id, ct);
         return result;
     }
 
-    private async Task NotifyResultAsync(ImportRun r, CancellationToken ct)
+    private async Task NotifyResultAsync(ImportRun r, string sourceCode, CancellationToken ct)
     {
-        var summary = $"run #{r.Id} · 전체 {r.TotalRows:N0} · 신규 {r.InsertedRows:N0} · 변경 {r.UpdatedRows:N0} · 동일 {r.UnchangedRows:N0}"
-            + $" · 누락 {r.MissingRows:N0} · 복귀 {r.RestoredRows:N0} · 삭제 {r.RemovedRows:N0}/{r.RemovalCandidates:N0}";
+        var summary = Summary(r);
 
         switch (r.Status)
         {
             case ImportRunStatus.Succeeded:
                 logger.LogInformation("임포트 성공: {Summary}", summary);
-                if (r.InsertedRows + r.UpdatedRows + r.MissingRows + r.RemovedRows > 0)
-                    await alerts.NotifyAsync(AlertLevel.Info, "공중화장실 데이터 갱신", summary, ct); // DATA-23 일일 변경 리포트
+                // 메타 컬럼만 바뀐 행은 알리지 않는다 (DATA-23 일일 변경 리포트)
+                if (r.InsertedRows + r.UpdatedRows + r.MissingRows + r.RestoredRows + r.RemovedRows > 0)
+                    await alerts.NotifyAsync(AlertLevel.Info, "공중화장실 데이터 갱신", await WithDetailsAsync(summary, r, sourceCode, ct), ct);
                 break;
             case ImportRunStatus.Skipped:
                 logger.LogInformation("변경 없음 (같은 파일): run #{Id}", r.Id);
@@ -83,6 +83,27 @@ public sealed class DailyImportJob(
             default:
                 await alerts.NotifyAsync(AlertLevel.Error, "임포트 실패", $"{r.Status}: {r.Message}\n{summary}", ct);
                 break;
+        }
+    }
+
+    public static string Summary(ImportRun r) =>
+        $"run #{r.Id} · 전체 {r.TotalRows:N0} · 신규 {r.InsertedRows:N0} · 변경 {r.UpdatedRows:N0}"
+        + (r.MetadataOnlyRows > 0 ? $" (메타만 {r.MetadataOnlyRows:N0} 별도)" : "")
+        + $" · 동일 {r.UnchangedRows:N0} · 누락 {r.MissingRows:N0} · 복귀 {r.RestoredRows:N0} · 삭제 {r.RemovedRows:N0}/{r.RemovalCandidates:N0}";
+
+    /// <summary>요약 뒤에 바뀐 항목과 화장실 몇 곳. 내역을 못 읽어도 알림은 보낸다.</summary>
+    private async Task<string> WithDetailsAsync(string summary, ImportRun r, string sourceCode, CancellationToken ct)
+    {
+        try
+        {
+            var adapter = ImportRunner.AdapterFor(sourceCode);
+            var details = await ImportChangeSummary.BuildAsync(db, r.Id, adapter.MetadataHeaders, ct);
+            return details.Length == 0 ? summary : summary + "\n" + details;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "변경 내역 요약 실패: run #{Id}", r.Id);
+            return summary;
         }
     }
 

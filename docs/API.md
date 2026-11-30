@@ -146,8 +146,9 @@
 
 | Method | Path | 비고 |
 |---|---|---|
-| GET | `/api/admin/import-runs?limit=50` | 임포트 실행 이력, 최신순. 행마다 신규·변경·동일·누락·복귀·삭제(대상)·`newIssues` (DATA-23) |
+| GET | `/api/admin/import-runs?limit=50` | 임포트 실행 이력, 최신순. 행마다 신규·변경·메타만 변경(`metadataOnlyRows`)·동일·누락·복귀·삭제(대상)·`newIssues` (DATA-23) |
 | GET | `/api/admin/import-runs/{id}` | 실행 리포트 `{ run, newIssuesByType }` |
+| GET | `/api/admin/import-runs/{id}/changes?kind=&limit=500` | 실행의 화장실별 변경 내역. `kind`: `Inserted`·`Updated`·`MetadataOnly`·`Missing`·`Restored`·`Removed`. 변경은 `changes` 에 원본 컬럼별 `{ before, after }`. 이 기능 이전 실행은 비어 있음 |
 | POST | `/api/admin/import-runs/upload` | 파일 업로드 임포트 (DATA-19). `multipart/form-data`: `file`, 선택 `force=true`, `skipValidation=true`. **202** + 작업 |
 | POST | `/api/admin/import-runs/fetch` | 지금 내려받아 임포트 (일일 갱신 한 번). body 선택 `{ force, skipValidation }`. 202 + 작업 |
 | POST | `/api/admin/import-runs/renormalize` | 재정규화 (DATA-14). body 선택 `{ onlyOutdated }`. 202 + 작업 |

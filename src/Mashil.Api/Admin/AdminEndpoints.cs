@@ -78,6 +78,25 @@ public static class AdminEndpoints
             .WithDescription("`run` + `newIssuesByType` (그 실행 동안 새로 생긴 정규화 이슈를 필드·유형·지금 상태별로).")
             .Produces<ImportRunReport>();
 
+        admin.MapGet("/import-runs/{id:long}/changes", async (long id, ImportChangeKind? kind, int? limit, MashilDbContext db, CancellationToken ct) =>
+            {
+                if (!await db.ImportRuns.AnyAsync(r => r.Id == id, ct)) return Results.NotFound();
+                var q = db.ImportRowChanges.AsNoTracking().Where(c => c.RunId == id);
+                if (kind is { } k) q = q.Where(c => c.Kind == k);
+                var rows = await q.OrderBy(c => c.Id).Take(Math.Clamp(limit ?? 500, 1, 5000))
+                    .Select(c => new
+                    {
+                        c.Id, c.Kind, c.SourceKey, c.ToiletId, c.ChangesJson, c.CreatedAt,
+                        Name = db.Toilets.Where(t => t.Id == c.ToiletId).Select(t => t.Name).FirstOrDefault(),
+                    })
+                    .ToListAsync(ct);
+                return Results.Ok(rows.Select(c => new ImportRowChangeDto(c.Id, c.Kind, c.SourceKey, c.ToiletId, c.Name,
+                    RowDiff.FromJson(c.ChangesJson), c.CreatedAt)).ToList());
+            })
+            .WithSummary("임포트 실행의 변경 내역 (관리자)")
+            .WithDescription("화장실별 신규·변경·메타만 변경·누락·복귀·삭제. 변경은 `changes` 에 원본 컬럼별 `before`/`after`. `kind` 로 거르고, `limit` 기본 500·최대 5000.")
+            .Produces<IReadOnlyList<ImportRowChangeDto>>();
+
         admin.MapPost("/import-runs/upload", async (HttpRequest req, ClaimsPrincipal principal, AdminJobQueue queue, MashilDbContext db, CancellationToken ct) =>
             {
                 if (!req.HasFormContentType) return Error("file_required", 400, "multipart/form-data 의 file 필드가 필요합니다");
@@ -371,4 +390,8 @@ public static class AdminEndpoints
 
     public sealed record AppStatusInput(bool Maintenance, bool ReadOnly, string? Message, DateTimeOffset? Until);
     public sealed record AppStatusAdminView(AppStatusSnapshot Effective, AppStatusSetting? Stored, AppStatusSnapshot Config);
+
+    /// <summary>변경 내역 1건. <c>changes</c> 는 원본 컬럼 → before/after (변경·메타만 변경일 때).</summary>
+    public sealed record ImportRowChangeDto(long Id, ImportChangeKind Kind, string SourceKey, long? ToiletId, string? Name,
+        IReadOnlyDictionary<string, RowDiff.Change> Changes, DateTime CreatedAt);
 }

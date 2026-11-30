@@ -23,7 +23,13 @@ public sealed class ImportRun
 
     public int TotalRows { get; set; }
     public int InsertedRows { get; set; }
+    /// <summary>
+    /// 다시 정규화한 기존 행 중 메타 컬럼만 바뀐 행을 뺀 것: 원본의 내용 컬럼이 바뀐 행,
+    /// 그리고 원본은 같지만 정규화 버전이 올라 다시 계산한 행.
+    /// </summary>
     public int UpdatedRows { get; set; }
+    /// <summary>원본에서 메타 컬럼(데이터기준일자·갱신구분·갱신시점·최종수정시점)만 바뀐 행. 정규화는 하지만 알림에서는 변경으로 치지 않는다.</summary>
+    public int MetadataOnlyRows { get; set; }
     public int UnchangedRows { get; set; }
     public int SkippedRows { get; set; }
 

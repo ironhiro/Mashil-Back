@@ -108,8 +108,7 @@ public sealed class ImportRunner(MashilDbContext db, ImportPolicy? policy = null
         {
             _ctx = await LoadContextAsync(ct);
             await ProcessAsync(source, adapter, file, run, progress, ct);
-            await MissingRecordProcessor.ProcessAsync(db, source.Id, run, _policy, ct);
-            await DuplicateMarker.MarkAsync(db, ct); // 원본의 중복 행 숨김 (매번 다시 계산)
+            await FinalizeAsync(source.Id, run, ct);
             if (run.Status == ImportRunStatus.Running) run.Status = ImportRunStatus.Succeeded;
         }
         catch (SourceSchemaException ex)
@@ -128,6 +127,29 @@ public sealed class ImportRunner(MashilDbContext db, ImportPolicy? policy = null
         db.ImportRuns.Update(run);
         await db.SaveChangesAsync(CancellationToken.None);
         return run;
+    }
+
+    /// <summary>
+    /// 누락 처리와 중복 숨김을 한 트랜잭션으로. 중간에 실패하면 둘 다 되돌려, 실패한 실행이
+    /// 연속 누락을 늘리거나 Removed 를 남기지 않게 한다 (2026-11-21·26 운영: 중복 숨김이 30초 제한에 걸려 실패했는데 삭제는 반영됨).
+    /// 배치로 이미 커밋한 화장실·원본 갱신은 그대로 둔다 (다음 실행에서 해시가 같아 다시 하지 않음).
+    /// </summary>
+    private async Task FinalizeAsync(int sourceId, ImportRun run, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            await MissingRecordProcessor.ProcessAsync(db, sourceId, run, _policy, ct);
+            await DuplicateMarker.MarkAsync(db, ct); // 원본의 중복 행 숨김 (매번 다시 계산)
+            await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            (run.MissingRows, run.RestoredRows, run.RemovalCandidates, run.RemovedRows) = (0, 0, 0, 0);
+            run.Status = ImportRunStatus.Running;
+            throw;
+        }
     }
 
     private async Task<ImportRun> FinishEarlyAsync(ImportRun run, ImportRunStatus status, string? message, CancellationToken ct)
@@ -158,17 +180,17 @@ public sealed class ImportRunner(MashilDbContext db, ImportPolicy? policy = null
             batch.Add(row);
             if (batch.Count >= BatchSize)
             {
-                await FlushAsync(source, batch, run, ct);
+                await FlushAsync(source, adapter, batch, run, ct);
                 batch.Clear();
                 progress?.Report(run);
             }
         }
 
-        if (batch.Count > 0) await FlushAsync(source, batch, run, ct);
+        if (batch.Count > 0) await FlushAsync(source, adapter, batch, run, ct);
         progress?.Report(run);
     }
 
-    private async Task FlushAsync(DataSource source, List<SourceRow> rows, ImportRun run, CancellationToken ct)
+    private async Task FlushAsync(DataSource source, ISourceAdapter adapter, List<SourceRow> rows, ImportRun run, CancellationToken ct)
     {
         var now = Now();
         var keys = rows.Select(r => r.SourceKey).ToList();
@@ -196,6 +218,17 @@ public sealed class ImportRunner(MashilDbContext db, ImportPolicy? policy = null
                 run.UnchangedRows++;
                 continue;
             }
+
+            // 원본 내용이 바뀐 경우에만 변경 내역을 남긴다 (정규화 버전만 오른 행은 원본 차이가 없음)
+            var kind = ImportChangeKind.Inserted;
+            string? changesJson = null;
+            if (raw is not null && raw.RowHash != hash)
+            {
+                var diff = RowDiff.Compare(RowDiff.ParsePayload(raw.PayloadJson), row.Fields);
+                kind = RowDiff.KindOf(diff, adapter.MetadataHeaders);
+                changesJson = RowDiff.ToJson(diff);
+            }
+            else if (raw is not null) kind = ImportChangeKind.Updated;
 
             if (raw is null)
             {
@@ -238,8 +271,20 @@ public sealed class ImportRunner(MashilDbContext db, ImportPolicy? policy = null
             run.NewIssues += NormalizeRow(row, toilet, _ctx, now);
             raw.Toilet = toilet;
 
-            if (isNew) run.InsertedRows++;
-            else run.UpdatedRows++;
+            if (isNew) kind = ImportChangeKind.Inserted;
+            switch (kind)
+            {
+                case ImportChangeKind.Inserted: run.InsertedRows++; break;
+                case ImportChangeKind.MetadataOnly: run.MetadataOnlyRows++; break;
+                default: run.UpdatedRows++; break;
+            }
+
+            if (isNew || changesJson is not null)
+                db.ImportRowChanges.Add(new ImportRowChange
+                {
+                    RunId = run.Id, SourceKey = row.SourceKey, Toilet = toilet, Kind = kind,
+                    ChangesJson = isNew ? null : changesJson, CreatedAt = now,
+                });
         }
 
         run.HeartbeatAt = now;
