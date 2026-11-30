@@ -16,6 +16,7 @@ public sealed class MashilDbContext(DbContextOptions<MashilDbContext> options) :
     public DbSet<DataSource> DataSources => Set<DataSource>();
     public DbSet<ImportRun> ImportRuns => Set<ImportRun>();
     public DbSet<RawToiletRecord> RawToiletRecords => Set<RawToiletRecord>();
+    public DbSet<ImportRowChange> ImportRowChanges => Set<ImportRowChange>();
     public DbSet<ToiletOverride> ToiletOverrides => Set<ToiletOverride>();
 
     // --- 정규화 (P2) ---
@@ -309,6 +310,18 @@ public sealed class MashilDbContext(DbContextOptions<MashilDbContext> options) :
             e.HasIndex(r => new { r.SourceId, r.Status, r.StartedAt });
             // 소스당 Running 은 1건 (advisory lock 의 보조 안전장치)
             e.HasIndex(r => r.SourceId).IsUnique().HasFilter("\"Status\" = 'Running'").HasDatabaseName("UX_import_runs_SourceId_Running");
+        });
+
+        b.Entity<ImportRowChange>(e =>
+        {
+            e.ToTable("import_row_changes");
+            e.HasKey(c => c.Id);
+            e.Property(c => c.Kind).HasConversion<string>().HasMaxLength(16);
+            e.Property(c => c.ChangesJson).HasColumnType("jsonb");
+            e.HasIndex(c => new { c.RunId, c.Kind });
+            e.HasIndex(c => c.ToiletId);
+            e.HasOne<ImportRun>().WithMany().HasForeignKey(c => c.RunId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(c => c.Toilet).WithMany().HasForeignKey(c => c.ToiletId).OnDelete(DeleteBehavior.SetNull);
         });
 
         b.Entity<RawToiletRecord>(e =>

@@ -27,23 +27,20 @@ public static class MissingRecordProcessor
 
         var noStatusOverride = NoStatusOverride(db);
 
-        run.RestoredRows = await db.Toilets
+        run.RestoredRows = await SetStatusAsync(db, run, ImportChangeKind.Restored, ToiletStatus.Active, db.Toilets
             .Where(t => t.Status == ToiletStatus.Missing)
             .Where(t => db.RawToiletRecords.Any(r => r.ToiletId == t.Id && r.SourceId == sourceId && r.LastImportRunId == runId))
-            .Where(noStatusOverride)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, ToiletStatus.Active), ct);
+            .Where(noStatusOverride), ct);
 
-        var missingFromSource = await db.Toilets
+        var missingFromSource = await SetStatusAsync(db, run, ImportChangeKind.Missing, ToiletStatus.Missing, db.Toilets
             .Where(t => t.Status == ToiletStatus.Active && t.Origin == ToiletOrigin.PublicData)
             .Where(t => db.RawToiletRecords.Any(r => r.ToiletId == t.Id && r.SourceId == sourceId && r.ConsecutiveMissing >= 1))
-            .Where(noStatusOverride)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, ToiletStatus.Missing), ct);
+            .Where(noStatusOverride), ct);
 
-        var legacy = await db.Toilets
+        var legacy = await SetStatusAsync(db, run, ImportChangeKind.Missing, ToiletStatus.Missing, db.Toilets
             .Where(t => t.Status == ToiletStatus.Active && t.Origin == ToiletOrigin.PublicData)
             .Where(t => !db.RawToiletRecords.Any(r => r.ToiletId == t.Id))
-            .Where(noStatusOverride)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, ToiletStatus.Missing), ct);
+            .Where(noStatusOverride), ct);
 
         run.MissingRows = missingFromSource + legacy;
 
@@ -59,7 +56,32 @@ public static class MissingRecordProcessor
         }
 
         if (run.RemovalCandidates > 0)
-            run.RemovedRows = await candidates.ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, ToiletStatus.Removed), ct);
+            run.RemovedRows = await SetStatusAsync(db, run, ImportChangeKind.Removed, ToiletStatus.Removed, candidates, ct);
+    }
+
+    /// <summary>
+    /// 상태를 바꾸고 바뀐 화장실을 <see cref="ImportRowChange"/> 로 남긴다 (DATA-23).
+    /// 대상을 먼저 읽고 Id 로 갱신하므로, 같은 트랜잭션 안에서 호출해야 읽은 뒤 바뀐 행을 놓치지 않는다 (임포트 락이 다른 임포트는 막음).
+    /// </summary>
+    private static async Task<int> SetStatusAsync(MashilDbContext db, ImportRun run, ImportChangeKind kind, ToiletStatus status,
+        IQueryable<Toilet> targets, CancellationToken ct)
+    {
+        var rows = await targets.Select(t => new { t.Id, t.ManagementNo }).ToListAsync(ct);
+        if (rows.Count == 0) return 0;
+
+        var now = DateTime.UtcNow;
+        foreach (var chunk in rows.Chunk(5000))
+        {
+            var ids = chunk.Select(r => r.Id).ToList();
+            await db.Toilets.Where(t => ids.Contains(t.Id)).ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, status), ct);
+            db.ImportRowChanges.AddRange(chunk.Select(r => new ImportRowChange
+            {
+                RunId = run.Id, SourceKey = r.ManagementNo, ToiletId = r.Id, Kind = kind, CreatedAt = now,
+            }));
+            await db.SaveChangesAsync(ct);
+            db.ChangeTracker.Clear();
+        }
+        return rows.Count;
     }
 
     /// <summary>보류된 삭제를 관리자가 승인. 가장 최근 실행이 PendingApproval 일 때만.</summary>
@@ -74,9 +96,9 @@ public static class MissingRecordProcessor
         if (newer)
             throw new InvalidOperationException($"run #{runId} 이후 새 실행이 있어 승인할 수 없습니다. 최신 실행을 확인하세요.");
 
-        var removed = await RemovalCandidates(db, run.SourceId, policy)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, ToiletStatus.Removed), ct);
+        var removed = await SetStatusAsync(db, run, ImportChangeKind.Removed, ToiletStatus.Removed, RemovalCandidates(db, run.SourceId, policy), ct);
 
+        db.ImportRuns.Attach(run);
         run.RemovedRows = removed;
         run.Status = ImportRunStatus.Succeeded;
         run.Message = $"관리자 승인으로 {removed:N0}건 Removed";

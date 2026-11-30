@@ -20,6 +20,11 @@ public sealed class LocalDataPublicRestroomAdapter : ISourceAdapter
         H.OpenHours, H.OpenHoursDetail,
     ];
 
+    public IReadOnlySet<string> MetadataHeaders { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        H.DataReferenceDate, H.DataUpdateKind, H.DataUpdatedAt, H.LastModifiedAt,
+    };
+
     public IEnumerable<SourceRow> Read(TextReader reader, Action<int, string>? onSkipped = null)
     {
         using var csv = new CsvReader(reader, new CsvConfiguration(CultureInfo.InvariantCulture)
