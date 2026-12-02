@@ -10,9 +10,31 @@
 |---|---|---|
 | GET | `/api/toilets/near?lat=&lng=&radiusM=&limit=` | PostGIS 근접 검색. 좌표 있는 행만, `Removed` 제외. `radiusM` 은 1~10000 으로 자른다, `limit` 1~5000 (기본 1000) |
 | GET | `/api/toilets/recommended?lat=&lng=&radiusM=&limit=` | 지금 가기 좋은 곳, 점수순. 아래 "추천" 참고 |
-| GET | `/api/toilets/in-bounds?north=&south=&east=&west=&limit=` | 지도 viewport 안 |
-| GET | `/api/toilets/search?q=&limit=&offset=&lat=&lng=` | 이름·주소 ILIKE. 위치 미확정 행도 포함. `lat`·`lng` 를 주면 가까운 순(위치 미확정은 뒤), 없으면 이름순. `limit`(기본 50, 최대 200)·`offset` 으로 나눠 받고, 맞는 곳 전체 수는 응답 헤더 `X-Total-Count` |
-| GET | `/api/toilets/{id}` | 상세 |
+| GET | `/api/toilets/in-bounds?north=&south=&east=&west=&limit=` | 지도 viewport 안. 좌표 있는 행만, `Removed`·중복으로 숨긴 행 제외, 정렬 없음. `limit` 은 1~500 으로 자른다 (기본 200). 행: `{ id, name, kind, roadAddress, lotAddress, latitude, longitude }` |
+| GET | `/api/toilets/snapshot` | 전국 목록 한 벌. 아래 "전국 목록" 참고 |
+| GET | `/api/toilets/stats` | 화장실별 평점·댓글 집계. 아래 "전국 목록" 참고 |
+| GET | `/api/toilets/search?q=&limit=&offset=&lat=&lng=` | 이름·주소 ILIKE. `q` 는 제어 문자와 앞뒤 공백을 빼고 조합형 한글(NFD)은 완성형(NFC)으로 모아서 쓰며, 그 뒤 100자를 넘으면 400. 위치 미확정 행도 포함. `lat`·`lng` 를 주면 가까운 순(위치 미확정은 뒤), 없으면 이름순. `limit`(기본 50, 최대 200)·`offset` 으로 나눠 받고, 맞는 곳 전체 수는 응답 헤더 `X-Total-Count` |
+| GET | `/api/toilets/{id}` | 상세. 없거나 `Removed` 면 404 |
+
+`/api` 와 `/healthz` 의 GET 엔드포인트는 HEAD 도 받는다: 상태 코드와 헤더는 GET 과 같고 본문이 없다 (2026-12-02).
+
+### 전국 목록 `/snapshot`, 집계 `/stats`
+
+위치를 받지 않는다. 앱이 목록을 통째로 받아 근처 찾기·추천·검색을 기기에서 한다 (위치를 서버로 보내지 않으려는 것).
+
+**`GET /api/toilets/snapshot`** → `{ version: 1, fields: [...], holidays: ["yyyy-MM-dd", ...], rows: [[...], ...] }`
+
+- `rows` 의 각 행은 `fields` 순서의 배열 (키 반복을 줄여 크기를 줄인다). `fields`: `id`, `name`, `kind`, `kindCode`, `roadAddress`, `lotAddress`, `lat`, `lng`, `maleStall`, `maleUrinal`, `maleAccessibleStall`, `maleAccessibleUrinal`, `maleChildStall`, `maleChildUrinal`, `femaleStall`, `femaleAccessibleStall`, `femaleChildStall`, `openHours`, `openHoursDetail`, `phone`, `scheduleStatus`, `schedules`
+- `schedules` 는 `[요일(1=월 … 7=일, 8=공휴일), 여는 분, 닫는 분, 휴무 0/1]` 의 배열이거나 `null`. 분은 0 = 00:00, 1440 = 24:00. 닫는 분이 여는 분 이하면 자정을 넘기는 시간대
+- `holidays` 는 올해와 내년의 공휴일. 개방 판정(`openStatus`)은 들어 있지 않으므로 받는 쪽이 `schedules` 와 `holidays` 로 KST 기준 판정한다 (서버 식: `Mashil.Domain.OpenStatusEvaluator`)
+- `Removed`·중복으로 숨긴 행 제외. 좌표가 없는 곳은 `lat`·`lng` 가 `null` (검색에만 쓴다). 지번 주소가 도로명 주소와 같으면 `lotAddress` 는 `null`
+- 서버는 한 시간마다 다시 만들고, 내용이 같으면 `ETag` 가 같다. `If-None-Match` 가 맞으면 **304** (본문 없음). 응답 헤더 `Cache-Control: no-cache`, `Vary: Accept-Encoding`
+- `Accept-Encoding` 에 `br` 이나 `gzip` 이 있으면 그 압축으로 보낸다 (br 우선). 없으면 압축 없이
+
+**`GET /api/toilets/stats`** → `{ fields: ["id", "averageRating", "ratingCount", "commentCount", "helpfulUp", "helpfulDown"], rows: [[...], ...] }`
+
+- 평점이나 가려지지 않은 댓글이 하나라도 있는 곳만. `averageRating` 은 평점이 없으면 `null`. `helpfulUp`·`helpfulDown` 은 가려지지 않은 댓글이 받은 표
+- 서버는 1분마다 다시 센다. 자주 바뀌는 값이라 `/snapshot` 과 따로 둔다 (ETag 없음)
 
 ### `/near` 응답 행 — 2026-11-14 추가 필드
 
@@ -45,7 +67,10 @@
 
 | 필드 | 설명 |
 |---|---|
-| `kindCode`, `status`, `scheduleStatus`, `openStatus` | 위와 같음. `status` = `Active` / `Missing` / `Removed` |
+| `managementNo` | 원본의 관리번호. 제보로 추가된 곳은 `USR-{요청 id}` |
+| `managementOrg` | 관리기관명 (없으면 `null`) |
+| `orgPhone` | 관리기관 대표 번호. `phone` 이 비어 있고 관리기관명이 있을 때만: 같은 자치단체·같은 관리기관의 다른 화장실들이 쓰는 번호 중 과반이 쓰는 번호. 과반이 없거나 `phone` 이 있으면 `null`. 화장실 자체 번호가 아니므로 화면에는 "관리기관 전화"로 따로 보여 준다 |
+| `kindCode`, `status`, `scheduleStatus`, `openStatus` | 위와 같음. `status` = `Active` / `Missing` (`Removed` 는 404 라 오지 않는다) |
 | `schedules[]` | `{ day: "Mon".."Sun"\|"Holiday", open: "06:00", close: "22:00", closed: false }` — 요일별, 같은 요일에 여러 칸 가능(점심 분할) |
 | `facilities` | 변기 수 9종 + `emergencyBell`, `entranceCctv`, `diaperChanger` |
 | `source` | `{ provider: "LOCALDATA", dataReferenceDate, coordinateSource, editedByPeople, lastRefreshedAt }` — 출처 표시 (MAP-07). `editedByPeople` = 관리자 수정·승인된 변경 요청이 반영됨. `lastRefreshedAt` = 원본을 마지막으로 받아 반영·확인한 시각 (UTC, 2026-11-15 추가) |
@@ -87,11 +112,21 @@
 - 탈퇴한 사용자의 Access Token 은 만료 전이라도 즉시 401
 - 오류 코드: `invalid_request`, `invalid_credential`, `nonce_required`, `nonce_invalid`, `provider_disabled`, `provider_unknown`, `idp_unavailable`, `reauth_required`, `identity_mismatch`, `consent_required`, `consent_version_mismatch`
 
-## Ratings / Comments (auth required)
+## Ratings (로그인 없이도)
+
+별점의 주인은 회원(JWT) 또는 기기 키다. `Authorization` 토큰이 있으면 회원 별점이고(회원 우선), 없으면 요청 헤더 `X-Mashil-Device` 의 기기 키 별점이다. 기기 키는 클라이언트가 만들어 보관하는 UUID 이고, 서버는 SHA-256 해시만 저장한다. UUID 모양이 아니거나 0 으로만 된 값은 없는 것으로 본다.
 
 | Method | Path | 비고 |
 |---|---|---|
-| POST | `/api/toilets/{toiletId}/ratings` | upsert (한 사용자당 한 점수); body: `{ score: 1..5 }` → 204. 범위 밖 400, 없는 화장실 404 |
+| POST | `/api/toilets/{toiletId}/ratings` | upsert (한 주인당 화장실마다 한 점수); body: `{ score: 1..5 }` → 204. 토큰도 기기 키도 없으면 400 `{ error: "device_key_required" }`, 범위 밖 400, 없거나 `Removed` 인 화장실 404. 회원은 약관 동의 전이면 403 `consent_required` (기기 키 별점은 동의 확인 없음) |
+| GET | `/api/toilets/{toiletId}/ratings/me` | 이 화장실에 내가 매긴 별점 `{ score }`. 매긴 적이 없거나 토큰도 기기 키도 없으면 `{ score: null }` (오류 아님) |
+
+**빈도 제한:** `/api` 의 GET·HEAD·OPTIONS 외 요청은 IP 당 60초에 60건 (`RateLimiting:Write`, `/api/auth` 는 따로 `RateLimiting:Auth`). 토큰 없이 보낸 `POST /api/toilets/{id}/ratings` 는 여기에 더해 IP 당 600초에 20건 (`RateLimiting:AnonymousRating`): 기기 키는 아무나 새로 만들 수 있어 키를 바꿔 가며 별점을 쌓지 못하게 한다. 넘으면 429 `{ error: "rate_limited" }` 와 `Retry-After`. IPv6 는 /64 단위로 센다. 점검 중(`maintenance`·`readOnly`)에는 기기 키 별점도 503.
+
+## Comments (auth required)
+
+| Method | Path | 비고 |
+|---|---|---|
 | GET | `/api/toilets/{toiletId}/comments` | 숨김 제외, 최신순 100건. 토큰을 보내면 **내가 차단한 사용자 댓글도 제외** |
 | POST | `/api/toilets/{toiletId}/comments` | body: `{ text }` (최대 1000자) → 201 댓글 행 (목록과 같은 모양). 빈 글 400, 없는 화장실 404 |
 | PUT | `/api/comments/{id}/vote` | body: `{ value: 1\|-1\|0 }` (도움돼요 / 아니에요 / 취소) → 200 `{ upCount, downCount, myVote }`. 자기 댓글 400, 가려졌거나 없는 댓글 404 |

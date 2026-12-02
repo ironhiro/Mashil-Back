@@ -29,6 +29,36 @@ public static class WebHosting
             return next();
         });
 
+    /// <summary>
+    /// <c>/api</c>, <c>/healthz</c> 의 HEAD 를 GET 처럼 처리하고 본문만 뺀다. 최소 API 의 <c>MapGet</c> 은 HEAD 를 받지 않아
+    /// 그대로 두면 404 가 된다 (QA 2026-12-02). 상태 코드와 헤더(ETag 등)는 GET 과 같다.
+    /// 엔드포인트를 고르기 전이어야 하므로 <c>UseRouting()</c> 앞에 둔다 (<c>UseRouting()</c> 을 적지 않으면 라우팅이 파이프라인 맨 앞에서 돈다).
+    /// 요청 로그에는 HEAD 로 남도록 로그 미들웨어 뒤에 두고, 끝나면 메서드를 되돌린다.
+    /// </summary>
+    public static IApplicationBuilder UseHeadAsGet(this IApplicationBuilder app) =>
+        app.Use(async (ctx, next) =>
+        {
+            var path = ctx.Request.Path;
+            if (!HttpMethods.IsHead(ctx.Request.Method) || !(path.StartsWithSegments("/api") || path.StartsWithSegments("/healthz")))
+            {
+                await next(ctx);
+                return;
+            }
+
+            var body = ctx.Response.Body;
+            ctx.Request.Method = HttpMethods.Get;
+            ctx.Response.Body = Stream.Null; // 서버(Kestrel)도 HEAD 응답의 본문은 보내지 않지만, 쓰는 일 자체를 줄인다
+            try
+            {
+                await next(ctx);
+            }
+            finally
+            {
+                ctx.Request.Method = HttpMethods.Head;
+                ctx.Response.Body = body;
+            }
+        });
+
     /// <summary>정적 파일과 SPA 대체 경로. 엔드포인트를 다 매핑한 뒤에 부른다.</summary>
     public static WebApplication MapMashilWeb(this WebApplication app)
     {

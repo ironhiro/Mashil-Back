@@ -249,12 +249,15 @@ public static class ToiletEndpoints
             var take = Math.Clamp(limit ?? 50, 1, 200);
             var skip = Math.Max(offset ?? 0, 0);
             // 빈 값·공백만이면 전체가 아니라 빈 결과 (웹은 두 글자부터 검색한다)
-            if (string.IsNullOrWhiteSpace(q))
+            var term = CleanQuery(q);
+            if (term.Length == 0)
             {
                 response.Headers[TotalCountHeader] = "0";
                 return Results.Ok(Array.Empty<ToiletSearchDto>());
             }
-            var like = ContainsPattern(q);
+            // 긴 검색어는 ILIKE 세 번이 수 초씩 걸려 DB 를 묶는다 (2000자에 9초). 이름·주소에 그런 길이는 없다
+            if (term.Length > MaxQueryLength) return Results.BadRequest();
+            var like = ContainsPattern(term);
             var matches = db.Toilets
                 .Where(t => t.Status != ToiletStatus.Removed && t.DuplicateOfId == null
                          && (EF.Functions.ILike(t.Name, like, LikeEscape)
@@ -284,8 +287,32 @@ public static class ToiletEndpoints
         })
         .WithName("SearchToilets")
         .WithSummary("이름/주소 텍스트 검색 (ILIKE)")
-        .WithDescription("`q`(앞뒤 공백 제외, 글자 그대로 — `%`·`_` 도 와일드카드가 아님) 로 `Name`, `RoadAddress`, `LotAddress` 를 OR ILIKE 부분 일치. 빈 값·공백만이면 빈 목록(`X-Total-Count: 0`). 좌표 없는 행도 포함 (지도 미표시 행 검색용). `lat`·`lng` 를 주면 가까운 순(좌표 없는 행은 뒤), 없으면 이름순. `limit`(기본 50, 최대 200)·`offset` 으로 나눠 받고, 맞는 곳 전체 수는 `X-Total-Count` 헤더.")
-        .Produces<IReadOnlyList<ToiletSearchDto>>();
+        .WithDescription("`q`(앞뒤 공백·제어 문자 제외, 조합형 한글은 완성형으로 모음, 글자 그대로 — `%`·`_` 도 와일드카드가 아님) 로 `Name`, `RoadAddress`, `LotAddress` 를 OR ILIKE 부분 일치. 빈 값·공백만이면 빈 목록(`X-Total-Count: 0`). 100자를 넘으면 400. 좌표 없는 행도 포함 (지도 미표시 행 검색용). `lat`·`lng` 를 주면 가까운 순(좌표 없는 행은 뒤), 없으면 이름순. `limit`(기본 50, 최대 200)·`offset` 으로 나눠 받고, 맞는 곳 전체 수는 `X-Total-Count` 헤더.")
+        .Produces<IReadOnlyList<ToiletSearchDto>>()
+        .Produces(StatusCodes.Status400BadRequest);
+    }
+
+    /// <summary>검색어 최대 길이 (제어 문자와 앞뒤 공백을 빼고 완성형으로 모은 뒤).</summary>
+    public const int MaxQueryLength = 100;
+
+    /// <summary>
+    /// 검색어에서 제어 문자를 빼고 앞뒤 공백을 자른다. PostgreSQL 은 문자열 안의 NUL(0x00)을 거부해서
+    /// 그대로 넘기면 500 이 된다. 남는 것이 없으면 빈 문자열.
+    /// 한글은 완성형(NFC)으로 모은다: macOS·iOS 에서 붙여 넣은 조합형(NFD) "광화문" 은 자모가 따로라 저장된 이름과 맞지 않는다.
+    /// </summary>
+    public static string CleanQuery(string? q)
+    {
+        if (string.IsNullOrEmpty(q)) return "";
+        var cleaned = string.Concat(q.Where(c => !char.IsControl(c)));
+        try
+        {
+            cleaned = cleaned.Normalize(System.Text.NormalizationForm.FormC);
+        }
+        catch (ArgumentException)
+        {
+            // 짝이 맞지 않는 서러게이트 등 잘못된 유니코드는 정규화할 수 없다. 그대로 검색한다 (맞는 곳이 없을 뿐)
+        }
+        return cleaned.Trim();
     }
 
     /// <summary>ILIKE 이스케이프 문자.</summary>
