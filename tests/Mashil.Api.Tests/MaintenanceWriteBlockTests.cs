@@ -125,7 +125,8 @@ public class MaintenanceWriteBlockTests
         // 로그인 없이 기기 키로 남기는 별점도 쓰기다
         using var client = await StartAsync(readOnly: true);
         var req = Write("POST");
-        req.Headers.Add(Mashil.Api.Auth.DeviceKey.Header, "3f2b8c1e-5d47-4a9b-8e21-6c0f9a7d4b13");
+        // 형식만 맞으면 되는 테스트용 기기 키 (무작위처럼 보이는 값은 비밀값 검사에 걸린다)
+        req.Headers.Add(Mashil.Api.Auth.DeviceKey.Header, "11111111-1111-4111-8111-111111111111");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.SendAsync(req)).StatusCode);
     }
 
