@@ -51,6 +51,8 @@ public sealed class DailyImportJob(
         catch (ImportBusyException ex)
         {
             logger.LogInformation("{Message} — 이번 회차는 건너뜀", ex.Message);
+            // 건너뛴 회차에도 신선도는 본다. 잠금이 풀리지 않아 매번 건너뛰면 아무 알림 없이 데이터가 낡는다
+            await CheckStalenessAsync(source.Id, ct);
             return null;
         }
 
@@ -63,28 +65,35 @@ public sealed class DailyImportJob(
     {
         var summary = Summary(r);
 
-        switch (r.Status)
+        if (r.Status == ImportRunStatus.Succeeded) logger.LogInformation("임포트 성공: {Summary}", summary);
+        if (r.Status == ImportRunStatus.Skipped) logger.LogInformation("변경 없음 (같은 파일): run #{Id}", r.Id);
+
+        if (AlertFor(r) is not { } alert) return;
+        var body = r.Status switch
         {
-            case ImportRunStatus.Succeeded:
-                logger.LogInformation("임포트 성공: {Summary}", summary);
-                // 메타 컬럼만 바뀐 행은 알리지 않는다 (DATA-23 일일 변경 리포트)
-                if (r.InsertedRows + r.UpdatedRows + r.MissingRows + r.RestoredRows + r.RemovedRows > 0)
-                    await alerts.NotifyAsync(AlertLevel.Info, "공중화장실 데이터 갱신", await WithDetailsAsync(summary, r, sourceCode, ct), ct);
-                break;
-            case ImportRunStatus.Skipped:
-                logger.LogInformation("변경 없음 (같은 파일): run #{Id}", r.Id);
-                break;
-            case ImportRunStatus.PendingApproval:
-                await alerts.NotifyAsync(AlertLevel.Warning, "대량 삭제 보류 — 관리자 승인 필요", $"{r.Message}\n{summary}", ct);
-                break;
-            case ImportRunStatus.Rejected:
-                await alerts.NotifyAsync(AlertLevel.Warning, "사전 검증 거부 — 기존 데이터 유지", $"{r.Message}\n{summary}", ct);
-                break;
-            default:
-                await alerts.NotifyAsync(AlertLevel.Error, "임포트 실패", $"{r.Status}: {r.Message}\n{summary}", ct);
-                break;
-        }
+            ImportRunStatus.Succeeded => await WithDetailsAsync(summary, r, sourceCode, ct),
+            ImportRunStatus.PendingApproval or ImportRunStatus.Rejected => $"{r.Message}\n{summary}",
+            _ => $"{r.Status}: {r.Message}\n{summary}",
+        };
+        await alerts.NotifyAsync(alert.Level, alert.Title, body, ct);
     }
+
+    /// <summary>실행 결과별 알림 등급과 제목. 알리지 않는 결과(변경 없음)는 null.</summary>
+    public static (AlertLevel Level, string Title)? AlertFor(ImportRun r) => r.Status switch
+    {
+        // 메타 컬럼만 바뀐 행은 알리지 않는다 (DATA-23 일일 변경 리포트)
+        ImportRunStatus.Succeeded => r.InsertedRows + r.UpdatedRows + r.MissingRows + r.RestoredRows + r.RemovedRows > 0
+            ? (AlertLevel.Info, "공중화장실 데이터 갱신")
+            : null,
+        ImportRunStatus.Skipped => null,
+        ImportRunStatus.PendingApproval => (AlertLevel.Warning, "대량 삭제 보류 — 관리자 승인 필요"),
+        ImportRunStatus.Rejected => (AlertLevel.Warning, "사전 검증 거부 — 기존 데이터 유지"),
+        _ => (AlertLevel.Error, "임포트 실패"),
+    };
+
+    /// <summary>마지막 정상 갱신이 없거나 기준보다 오래됐는지 (NFR-14). 기준과 꼭 같으면 아직 아니다.</summary>
+    public static bool IsStale(DateTime? lastOk, DateTime now, TimeSpan staleAfter) =>
+        lastOk is null || now - lastOk > staleAfter;
 
     public static string Summary(ImportRun r) =>
         $"run #{r.Id} · 전체 {r.TotalRows:N0} · 신규 {r.InsertedRows:N0} · 변경 {r.UpdatedRows:N0}"
@@ -134,7 +143,7 @@ public sealed class DailyImportJob(
             .MaxAsync(r => (DateTime?)r.StartedAt, ct);
 
         var now = _clock.GetUtcNow().UtcDateTime;
-        if (lastOk is null || now - lastOk > StaleAfter)
+        if (IsStale(lastOk, now, StaleAfter))
         {
             var when = lastOk is null ? "기록 없음" : $"{(now - lastOk.Value).TotalHours:N0}시간 전";
             await alerts.NotifyAsync(AlertLevel.Warning, "공중화장실 데이터가 오래됨",
