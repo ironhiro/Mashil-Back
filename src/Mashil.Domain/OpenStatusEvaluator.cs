@@ -38,9 +38,8 @@ public static class OpenStatusEvaluator
         var minute = nowKst.Hour * 60 + nowKst.Minute;
 
         var todayRules = RulesFor(schedules, today, isHoliday);
-        if (todayRules is null) return OpenStatus.Unknown; // 오늘 요일 정보 없음 (부분 스케줄)
 
-        foreach (var s in todayRules.Where(s => !s.IsClosed))
+        foreach (var s in (todayRules ?? []).Where(s => !s.IsClosed))
         {
             var (open, close) = (s.OpenMinute!.Value, s.CloseMinute!.Value);
             if (close > open && minute >= open && minute < close) return new(OpenStatusKind.Open, close);
@@ -54,6 +53,10 @@ public static class OpenStatusEvaluator
             var (open, close) = (s.OpenMinute!.Value, s.CloseMinute!.Value);
             if (close <= open && minute < close) return new(OpenStatusKind.Open, close);
         }
+
+        // 오늘 요일 정보가 없으면 (부분 스케줄) 닫힘으로 단정하지 않는다.
+        // 어제의 자정 넘김 구간을 본 뒤에 판단해야 한다: 금·토만 22:00~02:00 인 곳은 일요일 01:00 에 열려 있다
+        if (todayRules is null) return OpenStatus.Unknown;
 
         return new(OpenStatusKind.Closed, null, FindNextOpening(schedules, today, minute, isHoliday));
     }

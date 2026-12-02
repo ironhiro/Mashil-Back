@@ -20,7 +20,10 @@ public sealed record ScheduleRow(DayType Day, int? Open, int? Close, bool Closed
 
 public static class OpenStatusMapper
 {
-    public static DateTime NowKst() => DateTime.UtcNow.AddHours(9);
+    public static DateTime NowKst() => ToKst(DateTime.UtcNow);
+
+    /// <summary>UTC 시각을 KST 벽시계 시각으로. 한국은 서머타임이 없어 늘 +9시간.</summary>
+    public static DateTime ToKst(DateTime utc) => utc.AddHours(9);
 
     /// <summary>오늘 앞뒤 일주일 범위의 공휴일 (판정에 필요한 만큼만).</summary>
     public static async Task<HashSet<DateOnly>> HolidaysAroundAsync(MashilDbContext db, DateTime nowKst, CancellationToken ct)
