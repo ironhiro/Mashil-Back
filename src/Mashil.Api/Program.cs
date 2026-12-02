@@ -198,6 +198,8 @@ try
 
     // 요청마다 한 줄 (메서드, 경로, 상태, 걸린 시간). ASP.NET 내부 로그는 설정에서 Warning 으로 줄였다
     app.UseSerilogRequestLogging();
+    app.UseHeadAsGet(); // /api, /healthz 의 HEAD 는 GET 과 같은 상태·헤더, 본문 없음
+    app.UseRouting();   // 적지 않으면 파이프라인 맨 앞에서 돌아 HEAD 인 채로 엔드포인트를 고른다. 위 줄 뒤여야 한다
     app.UseCors();
     app.UseMashilRateLimiting(); // 429 + Retry-After. CORS 뒤라 웹이 429 를 읽을 수 있다
     app.UseAuthentication();
