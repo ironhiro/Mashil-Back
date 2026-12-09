@@ -15,6 +15,17 @@ EXPECT_SERVER="${API_IMG##*:}"; EXPECT_SERVER="${EXPECT_SERVER%%-*}" # 이미지
 EXPECT_SERVER="${EXPECT_SHA:-$EXPECT_SERVER}"
 
 image_of() { az containerapp show -n "$1" -g "$RG" --query 'properties.template.containers[0].image' -o tsv; }
+
+# 개발 Worker 는 평소 꺼 둔다 (docs/AZURE.md '개발 Worker'). update 가 새 리비전을 켜므로 그 뒤마다 다시 끈다.
+# 최소 0 이어도 스케일 규칙이 없어 0 으로 내려가지 않고, 최소보다 많은 복제본이라 Active 요금(최소 1 인 운영보다 비쌈)이 나간다.
+park_dev_worker() {
+  [ "$SUFFIX" = "-dev" ] || return 0
+  local rev
+  rev=$(az containerapp show -n "$WORKER" -g "$RG" --query properties.latestRevisionName -o tsv) \
+    && az containerapp revision deactivate -n "$WORKER" -g "$RG" --revision "$rev" -o none \
+    && echo "${WORKER}: ${rev} 비활성화 (평소 꺼 둠)" \
+    || echo "::warning::${WORKER} 리비전을 끄지 못했다 (비용만 영향, 서비스는 정상)"
+}
 release_of() { az containerapp show -n "$1" -g "$RG" --query "properties.template.containers[0].env[?name=='MASHIL_RELEASE'].value | [0]" -o tsv; }
 
 PREV_API=$(image_of "$API"); PREV_WORKER=$(image_of "$WORKER"); PREV_REL=$(release_of "$API" || true)
@@ -37,6 +48,7 @@ done
 # 2) API → 3) Worker. MASHIL_RELEASE 는 /healthz/version 에 나온다
 az containerapp update -n "$API" -g "$RG" --image "$API_IMG" --set-env-vars "MASHIL_RELEASE=$RELEASE" -o none
 az containerapp update -n "$WORKER" -g "$RG" --image "$WORKER_IMG" --set-env-vars "MASHIL_RELEASE=$RELEASE" -o none
+park_dev_worker
 
 # 4) 점검: 새 리비전이 실제로 트래픽을 받는지까지 (같은 태그로 update 하면 리비전이 안 바뀌던 일, #28)
 check() {
@@ -63,6 +75,7 @@ if ! check; then
   echo "::warning::점검 실패 → 직전 이미지로 되돌린다 (${PREV_API##*/})"
   az containerapp update -n "$API" -g "$RG" --image "$PREV_API" --set-env-vars "MASHIL_RELEASE=${PREV_REL:-rollback}" -o none
   az containerapp update -n "$WORKER" -g "$RG" --image "$PREV_WORKER" --set-env-vars "MASHIL_RELEASE=${PREV_REL:-rollback}" -o none
+  park_dev_worker
   curl -fsS --retry 12 --retry-delay 10 --retry-all-errors "https://${HOST}/healthz/ready" >/dev/null \
     && echo "되돌림 완료" || echo "::error::되돌린 뒤에도 준비되지 않았다. 직접 확인 필요"
   exit 1

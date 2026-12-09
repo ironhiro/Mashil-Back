@@ -10,7 +10,7 @@
 | PostgreSQL Flexible Server | `pg-mashil-ks-<구독 앞 6자리>` | **한국 남부** (이 구독은 한국 중부 PostgreSQL 이 막혀 있음, `SkuNotAvailable`). Burstable B1ms, 32GB, PG 16, PostGIS. DB `mashil`(운영), `mashil_dev`(개발) |
 | Container Apps 환경 | `cae-mashil` | 운영·개발 같이 |
 | 웹 + API | `mashil-api` / `mashil-api-dev` | 0.5 vCPU, 1GiB. 운영 최소 1, 개발 최소 0 (첫 요청이 느릴 수 있음) |
-| Worker | `mashil-worker` / `mashil-worker-dev` | 0.25 vCPU, 0.5GiB, 인그레스 없음. 개발은 평소 0 |
+| Worker | `mashil-worker` / `mashil-worker-dev` | 0.25 vCPU, 0.5GiB, 인그레스 없음. 개발은 평소 리비전 비활성 (아래 '개발 Worker') |
 | 마이그레이션 작업 | `mashil-migrate` / `mashil-migrate-dev` | 수동 실행 Job. CI 가 배포마다 실행 |
 | 도메인 | `toilets.ironhiro.dev` / `toilets-dev.ironhiro.dev` | Cloudflare DNS only, Container Apps 관리형 인증서 |
 
@@ -22,6 +22,19 @@ VM 구성에서 Caddy 가 하던 일은 API 가 맡는다:
 - 캐시 정책(`/assets/*` 1년, 나머지 no-cache), SPA 경로 → `index.html`
 - 실제 접속 IP: `ForwardedHeaders__TrustIngress=true` — X-Forwarded-For 의 마지막 값(인그레스가 붙인 값)만 쓴다. 클라이언트가 꾸민 앞쪽 값은 무시
 - 접근 로그 위치 마스킹: API 요청 로그는 경로만 남기고 쿼리 문자열(`lat`/`lng`)은 남기지 않는다. 도보 경로 좌표는 POST 본문이라 로그에 없다
+
+### 개발 Worker
+
+`mashil-worker-dev` 는 평소 리비전을 꺼 둔다. 최소 복제본 0 만으로는 꺼지지 않는다: 인그레스도 스케일 규칙도 없어 0 으로 내려갈 계기가 없고,
+최소보다 많은 복제본은 CPU 를 안 써도 Active 요금이라 최소 1 인 운영 Worker 보다 비싸다 (2026-11 실측 하루 약 870원, 운영 Worker 의 약 3.5배).
+`ci-deploy.sh` 는 개발 배포에서 Worker 를 바꾼 뒤 새 리비전을 바로 끈다. `az containerapp update` 를 손으로 해도 새 리비전이 켜지니 끝나면 다시 끈다.
+꺼져 있는 동안 개발 DB(`mashil_dev`)에는 일일 갱신이 돌지 않는다.
+
+```bash
+REV=$(az containerapp show -g rg-mashil -n mashil-worker-dev --query properties.latestRevisionName -o tsv)
+az containerapp revision activate   -g rg-mashil -n mashil-worker-dev --revision "$REV"   # 켜기
+az containerapp revision deactivate -g rg-mashil -n mashil-worker-dev --revision "$REV"   # 끄기
+```
 
 ## 처음 한 번
 
