@@ -7,7 +7,7 @@
 #   - PostgreSQL Flexible Server (한국 남부 — 이 구독은 중부가 막혀 있음, Burstable B1ms, 32GB) + PostGIS 허용, DB 두 개 (mashil = 운영, mashil_dev = 개발)
 #   - Container Apps 환경 하나
 #   - 앱: mashil-api(운영, 최소 1) / mashil-api-dev(개발, 최소 0) — 웹 + API, 외부 인그레스 8080
-#         mashil-worker(운영, 최소 1) / mashil-worker-dev(개발, 최소 0 — 필요할 때만 1로)
+#         mashil-worker(운영, 최소 1) / mashil-worker-dev(개발, 리비전 비활성 — 필요할 때만 켬, docs/AZURE.md)
 #   - 작업: mashil-migrate / mashil-migrate-dev (수동 실행, CI 가 배포마다 실행)
 # 이미지는 GHCR 공개 패키지라 레지스트리 자격 증명이 필요 없다. 처음에는 :latest, 그다음부터 CI 가 커밋 태그로 바꾼다.
 #
@@ -91,6 +91,10 @@ for stage in prod dev; do
   mkapp "mashil-worker$sfx" "$REG/mashil-worker:latest" "$minWorker" 1 0.25 0.5Gi no \
     --secrets "db=$cs" \
     --env-vars DOTNET_ENVIRONMENT=Production "ConnectionStrings__Postgres=secretref:db" "Sentry__Environment=$envname"
+  if [ "$stage" != prod ]; then # 개발 Worker 는 평소 꺼 둔다 (최소 0 만으로는 0 이 되지 않고 Active 요금이 나간다)
+    rev=$(az containerapp show -g "$RG" -n "mashil-worker$sfx" --query properties.latestRevisionName -o tsv)
+    az containerapp revision deactivate -g "$RG" -n "mashil-worker$sfx" --revision "$rev" -o none || true
+  fi
 
   echo "== $stage: 마이그레이션 작업 mashil-migrate$sfx"
   if ! az containerapp job show -g "$RG" -n "mashil-migrate$sfx" -o none 2>/dev/null; then
