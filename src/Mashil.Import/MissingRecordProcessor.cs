@@ -8,9 +8,9 @@ namespace Mashil.Import;
 /// 성공한 실행 직후에만 호출한다 (DATA-15). 검증을 통과한 "전체" 파일 기준이라야 누락을 믿을 수 있다.
 /// <list type="number">
 /// <item>이번 파일에 없던 원본 행: 연속 누락 +1</item>
-/// <item>다시 나타난 화장실: Missing → Active</item>
+/// <item>다시 나타난 화장실: Missing·Removed → Active. 공식 목록을 그대로 따른다 (관리자가 상태를 정한 곳은 제외)</item>
 /// <item>원본에서 빠진 화장실과, 원본이 아예 없는 이전 임포트 행: Active → Missing (지도에는 계속 보임)</item>
-/// <item>연속 누락이 기준 이상: Removed. 단 한 번에 기준 비율을 넘으면 보류 (PendingApproval)</item>
+/// <item>연속 누락이 기준 이상: Removed. 단 한 번에 기준 비율을 넘거나 한 지자체의 대부분이면 보류 (PendingApproval)</item>
 /// </list>
 /// 이전 임포트 행(원본 없음)은 자동으로 Removed 하지 않는다 — 출처가 달라 판단은 관리자 몫.
 /// 상태 오버라이드가 있는 화장실은 건드리지 않는다.
@@ -28,7 +28,7 @@ public static class MissingRecordProcessor
         var noStatusOverride = NoStatusOverride(db);
 
         run.RestoredRows = await SetStatusAsync(db, run, ImportChangeKind.Restored, ToiletStatus.Active, db.Toilets
-            .Where(t => t.Status == ToiletStatus.Missing)
+            .Where(t => t.Status == ToiletStatus.Missing || t.Status == ToiletStatus.Removed)
             .Where(t => db.RawToiletRecords.Any(r => r.ToiletId == t.Id && r.SourceId == sourceId && r.LastImportRunId == runId))
             .Where(noStatusOverride), ct);
 
@@ -55,9 +55,50 @@ public static class MissingRecordProcessor
             return;
         }
 
+        var regions = await RegionsLosingMostAsync(db, candidates, policy, ct);
+        if (regions.Count > 0)
+        {
+            run.Status = ImportRunStatus.PendingApproval;
+            run.Message = $"삭제 대상 {run.RemovalCandidates:N0}건 중 한 지자체의 대부분이 빠져 관리자 승인 대기: "
+                + string.Join(", ", regions.Take(3)) + (regions.Count > 3 ? $" 외 {regions.Count - 3}곳" : "");
+            return;
+        }
+
         if (run.RemovalCandidates > 0)
             run.RemovedRows = await SetStatusAsync(db, run, ImportChangeKind.Removed, ToiletStatus.Removed, candidates, ct);
     }
+
+    /// <summary>
+    /// 이번 삭제로 절반 넘게 사라지는 지자체 ("경기도 이천시 4070000 206/206"). 전체 비율로는 작은 시군구가 통째로 빠져도
+    /// 걸리지 않는다 (2026-12-16 운영: 이천시 206곳이 승인 없이 삭제됨).
+    /// </summary>
+    private static async Task<List<string>> RegionsLosingMostAsync(MashilDbContext db, IQueryable<Toilet> candidates, ImportPolicy policy, CancellationToken ct)
+    {
+        var losing = await candidates
+            .Where(t => t.LocalGovCode != 0)
+            .GroupBy(t => t.LocalGovCode)
+            .Select(g => new { Code = g.Key, Count = g.Count(), Address = g.Max(t => t.RoadAddress ?? t.LotAddress) })
+            .Where(g => g.Count >= policy.RegionRemovalMinCount)
+            .ToListAsync(ct);
+        if (losing.Count == 0) return [];
+
+        var codes = losing.Select(g => g.Code).ToList();
+        var totals = await db.Toilets
+            .Where(t => codes.Contains(t.LocalGovCode) && t.Status != ToiletStatus.Removed && t.Origin == ToiletOrigin.PublicData)
+            .GroupBy(t => t.LocalGovCode)
+            .Select(g => new { Code = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Code, g => g.Count, ct);
+
+        return losing
+            .Where(g => g.Count > totals[g.Code] * policy.MaxRegionRemovalRatio)
+            .OrderByDescending(g => g.Count)
+            .Select(g => $"{RegionName(g.Address)} {g.Code} {g.Count}/{totals[g.Code]}".TrimStart())
+            .ToList();
+    }
+
+    /// <summary>주소의 앞 두 마디 ("경기도 이천시"). 알림에서 알아보기 위한 표시용.</summary>
+    private static string RegionName(string? address) =>
+        string.Join(' ', (address ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2));
 
     /// <summary>
     /// 상태를 바꾸고 바뀐 화장실을 <see cref="ImportRowChange"/> 로 남긴다 (DATA-23).

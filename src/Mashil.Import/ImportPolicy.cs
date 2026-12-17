@@ -18,6 +18,12 @@ public sealed record ImportPolicy
     /// <summary>한 번에 Removed 될 수가 이 비율(원본 행 수 기준)을 넘으면 관리자 승인까지 보류.</summary>
     public double MaxRemovalRatio { get; init; } = 0.01;
 
+    /// <summary>한 지자체에서 Removed 될 수가 그 지자체의 이 비율을 넘으면 관리자 승인까지 보류.</summary>
+    public double MaxRegionRemovalRatio { get; init; } = 0.50;
+
+    /// <summary>지자체 비율은 삭제 대상이 이만큼은 될 때만 본다 (몇 곳뿐인 지자체에서 자주 보류되지 않게).</summary>
+    public int RegionRemovalMinCount { get; init; } = 10;
+
     public static ImportPolicy Default { get; } = new();
 }
 

@@ -37,7 +37,7 @@ public enum ImportChangeKind
     MetadataOnly = 2,
     /// <summary>원본에서 빠져 Active → Missing.</summary>
     Missing = 3,
-    /// <summary>다시 나타나 Missing → Active.</summary>
+    /// <summary>다시 나타나 Missing·Removed → Active.</summary>
     Restored = 4,
     /// <summary>연속 누락 기준을 넘어 Removed.</summary>
     Removed = 5,
