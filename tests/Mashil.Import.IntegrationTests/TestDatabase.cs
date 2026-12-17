@@ -62,6 +62,16 @@ public sealed class DbFactAttribute : FactAttribute
     }
 }
 
+/// <summary><see cref="DbFactAttribute"/> 의 여러 입력판.</summary>
+public sealed class DbTheoryAttribute : TheoryAttribute
+{
+    public DbTheoryAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(TestDatabase.EnvVar)))
+            Skip = $"{TestDatabase.EnvVar} 가 설정되지 않아 DB 통합 테스트를 건너뜀";
+    }
+}
+
 /// <summary>LOCALDATA 34컬럼 형식의 테스트 파일.</summary>
 internal static class Files
 {
@@ -74,8 +84,8 @@ internal static class Files
         "화장실소유구분명,오물처리방식,안전관리시설설치대상여부,비상벨설치여부,비상벨설치장소,화장실입구CCTV설치유무," +
         "기저귀교환대유무,기저귀교환대장소,리모델링연월,데이터기준일자,데이터갱신구분,데이터갱신시점,최종수정시점";
 
-    public static string Row(string key, string name = "테스트 화장실", string openHours = "상시") =>
-        $"3000000,{key},공중화장실,,{name},서울특별시 종로구 테스트로 1,,1,1,0,0,0,0,1,0,0,종로구청,0212345678,{openHours},,,공공기관-지방자치단체,수세식,N,N,,N,N,,,2026-11-10,U,2026-11-11 10:00:00,2026-11-10 10:00:00";
+    public static string Row(string key, string name = "테스트 화장실", string openHours = "상시", string localGovCode = "3000000") =>
+        $"{localGovCode},{key},공중화장실,,{name},서울특별시 종로구 테스트로 1,,1,1,0,0,0,0,1,0,0,종로구청,0212345678,{openHours},,,공공기관-지방자치단체,수세식,N,N,,N,N,,,2026-11-10,U,2026-11-11 10:00:00,2026-11-10 10:00:00";
 
     public static SourceFile Of(params string[] keys) => Raw(keys.Select(k => Row(k)).ToArray());
 

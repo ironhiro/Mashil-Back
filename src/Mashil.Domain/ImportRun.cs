@@ -75,6 +75,6 @@ public enum ImportRunStatus
     Failed = 4,
     /// <summary>Running 인 채로 프로세스가 사라진 실행. 다음 실행이 정리한다.</summary>
     Abandoned = 5,
-    /// <summary>반영은 끝났지만 삭제 대상이 기준(기본 1%)을 넘어 Removed 처리를 관리자 승인까지 보류.</summary>
+    /// <summary>반영은 끝났지만 삭제 대상이 기준(기본 전체의 1%, 또는 한 지자체의 절반)을 넘어 Removed 처리를 관리자 승인까지 보류.</summary>
     PendingApproval = 6,
 }

@@ -60,6 +60,110 @@ public class ImportRunnerDbTests
         Assert.Equal(ToiletStatus.Removed, await StatusOf(tdb, "K2"));
     }
 
+    private static async Task RemoveK2(TestDatabase tdb)
+    {
+        await Run(tdb, Files.Of("K1", "K2"), Loose);
+        for (var i = 0; i < 3; i++) await Run(tdb, Files.Of("K1"), Loose, force: true);
+        Assert.Equal(ToiletStatus.Removed, await StatusOf(tdb, "K2"));
+    }
+
+    [DbFact]
+    public async Task Removed_row_is_restored_when_the_source_lists_it_again()
+    {
+        // 2026-12-17 운영: 이천시 206곳이 삭제된 다음 날 원본에 돌아왔는데 앱에는 계속 0곳이었다
+        await using var tdb = await TestDatabase.CreateAsync();
+        await RemoveK2(tdb);
+
+        var back = await Run(tdb, Files.Of("K1", "K2"), Loose);
+
+        Assert.Equal(1, back.RestoredRows);
+        Assert.Equal(ToiletStatus.Active, await StatusOf(tdb, "K2"));
+        await using var db = tdb.NewContext();
+        Assert.Equal(1, await db.ImportRowChanges.CountAsync(c => c.RunId == back.Id && c.SourceKey == "K2" && c.Kind == ImportChangeKind.Restored));
+    }
+
+    [DbFact]
+    public async Task Already_listed_but_still_removed_row_is_restored_by_the_next_run()
+    {
+        // 이 수정 전에 원본으로 돌아온 행(이천시)도 다음 실행에서 되살아나야 한다: DB 를 따로 고치지 않는다
+        await using var tdb = await TestDatabase.CreateAsync();
+        await Run(tdb, Files.Of("K1", "K2"), Loose);
+        await using (var db = tdb.NewContext())
+            await db.Toilets.Where(t => t.ManagementNo == "K2").ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, ToiletStatus.Removed));
+
+        var next = await Run(tdb, Files.Of("K1", "K2", "K3"), Loose);
+
+        Assert.Equal(1, next.RestoredRows);
+        Assert.Equal(ToiletStatus.Active, await StatusOf(tdb, "K2"));
+    }
+
+    [DbFact]
+    public async Task Row_removed_by_an_admin_stays_removed_when_the_source_lists_it()
+    {
+        await using var tdb = await TestDatabase.CreateAsync();
+        await Run(tdb, Files.Of("K1", "K2"), Loose);
+        await using (var db = tdb.NewContext())
+        {
+            var t = await db.Toilets.SingleAsync(x => x.ManagementNo == "K2");
+            t.Status = ToiletStatus.Removed;
+            db.ToiletOverrides.Add(new ToiletOverride
+            {
+                ToiletId = t.Id, FieldName = OverrideFields.Status, ValueJson = "\"Removed\"",
+                Source = OverrideSource.Admin, Priority = (int)OverrideSource.Admin,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var r = await Run(tdb, Files.Of("K1", "K2", "K3"), Loose);
+
+        Assert.Equal(0, r.RestoredRows);
+        Assert.Equal(ToiletStatus.Removed, await StatusOf(tdb, "K2"));
+    }
+
+    /// <summary>지자체 A(3000000) 20곳 + B(4070000) <paramref name="ofB"/>곳.</summary>
+    private static SourceFile TwoRegions(int ofB) => Files.Raw([
+        .. Enumerable.Range(1, 20).Select(i => Files.Row($"A{i}")),
+        .. Enumerable.Range(1, ofB).Select(i => Files.Row($"B{i}", localGovCode: "4070000")),
+    ]);
+
+    [DbTheory]
+    [InlineData(20, 9, 11, true)]   // 절반 넘게 빠짐
+    [InlineData(20, 10, 10, false)] // 꼭 절반은 보류하지 않음
+    [InlineData(10, 0, 10, true)]   // 통째로, 꼭 10곳
+    [InlineData(9, 0, 9, false)]    // 통째로 빠져도 10곳 미만
+    public async Task Removal_of_most_of_one_region_waits_for_approval(int before, int after, int candidates, bool held)
+    {
+        // 2026-12-16 운영: 이천시 206곳이 전체의 1% 기준보다 적어 승인 없이 삭제됐다
+        await using var tdb = await TestDatabase.CreateAsync();
+        await Run(tdb, TwoRegions(before), Loose);
+        await Run(tdb, TwoRegions(after), Loose);
+        await Run(tdb, TwoRegions(after), Loose, force: true);
+
+        var r = await Run(tdb, TwoRegions(after), Loose, force: true);
+
+        Assert.Equal(candidates, r.RemovalCandidates);
+        Assert.Equal(held ? ImportRunStatus.PendingApproval : ImportRunStatus.Succeeded, r.Status);
+        Assert.Equal(held ? 0 : candidates, r.RemovedRows);
+        if (held) Assert.Contains($"4070000 {candidates}/{before}", r.Message);
+    }
+
+    [DbFact]
+    public async Task Earlier_removals_do_not_count_toward_the_region_total()
+    {
+        // 이미 삭제된 곳을 분모에 넣으면 남은 곳이 통째로 빠져도 절반이 안 돼 보류되지 않는다
+        await using var tdb = await TestDatabase.CreateAsync();
+        await Run(tdb, TwoRegions(30), Loose);
+        await using (var db = tdb.NewContext())
+            await db.Toilets.Where(t => t.LocalGovCode == 4070000).OrderBy(t => t.Id).Skip(10)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, ToiletStatus.Removed));
+        for (var i = 0; i < 2; i++) await Run(tdb, TwoRegions(0), Loose, force: true);
+
+        var r = await Run(tdb, TwoRegions(0), Loose, force: true);
+
+        Assert.Equal(ImportRunStatus.PendingApproval, r.Status);
+        Assert.Contains("4070000 10/10", r.Message);
+    }
+
     [DbFact]
     public async Task Same_file_is_skipped_and_does_not_count_as_a_miss()
     {
